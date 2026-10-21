@@ -13,6 +13,10 @@ site:
       detail: 三节课的实操文档站：讲原理、装工具、做练习
       route: /AIIntroduceCourse/
       mark: AI
+    - label: 乐乐桌宠 · 手搓一只桌宠
+      detail: 把一张表情包做成会动、能摸、能拖的桌宠：5 版完整代码 + 桌面版
+      route: /lele-pet/
+      mark: PET
 
 projects:
   - slug: video2mesh
@@ -255,3 +259,11 @@ linked_sites:
       - 备课说明.md
       - 参考资料
       - slides
+  - route: /lele-pet/
+    title: 乐乐桌宠 · 手搓一只桌宠
+    source: linked/Lele-cutepet
+    exclude:
+      # 项目根 README 和截图只在仓库里看，不进公开站点
+      - README.md
+      - preview.png
+      - serve.sh

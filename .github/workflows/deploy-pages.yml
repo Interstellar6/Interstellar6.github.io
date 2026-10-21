@@ -30,6 +30,14 @@ jobs:
           path: linked/AIIntroduceCourse
           fetch-depth: 1
 
+      - name: Checkout linked static site (Lele-cutepet)
+        uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          repository: Interstellar6/Lele-cutepet
+          path: linked/Lele-cutepet
+          fetch-depth: 1
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
