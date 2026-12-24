@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Aletheia Isle · 旅途之岛 — relumeow.top</title>
+    <meta name="description" content="一座只剩零散光点的小岛。收集光，重建五座圣所。" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="stylesheet" href="./island.css" />
+  </head>
+  <body>
+    <canvas id="world" aria-label="Aletheia Isle 俯视地图。用 WASD 或方向键移动，E 调查。"></canvas>
+
+    <header class="hud-top">
+      <a class="hud-back" href="/home/">← 回 /home</a>
+      <div class="hud-title">
+        <strong>Aletheia Isle</strong>
+        <span>旅途之岛</span>
+      </div>
+      <div class="hud-stats">
+        <span class="hud-light" title="收集到的光"><i aria-hidden="true"></i><b id="lightCount">0</b></span>
+        <span class="hud-explore" title="已探索"><b id="exploreCount">0%</b> 已探索</span>
+      </div>
+      <ol id="shrinePips" class="hud-pips" aria-label="五座圣所"></ol>
+      <button id="menuButton" class="hud-icon" type="button" aria-label="菜单">☰</button>
+    </header>
+
+    <div class="hud-objective">
+      <span id="compass" class="hud-compass" aria-hidden="true">➤</span>
+      <p id="objective">收集散落的光。</p>
+    </div>
+
+    <canvas id="minimap" class="hud-minimap" width="120" height="90" aria-label="小地图（M 放大）"></canvas>
+
+    <button id="interactButton" class="hud-interact" type="button" hidden>调查</button>
+    <p class="hud-help">WASD / 方向键 移动 · E 调查 · M 地图</p>
+    <div id="joystick" class="joystick" hidden><span></span></div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+
+    <div id="modal" class="modal" hidden>
+      <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+        <p id="modalKicker" class="modal-kicker"></p>
+        <h2 id="modalTitle"></h2>
+        <div id="modalBody" class="modal-body"></div>
+        <div id="modalActions" class="modal-actions"></div>
+        <button id="modalClose" class="modal-close" type="button" aria-label="关闭">×</button>
+      </section>
+    </div>
+
+    <noscript><p class="noscript">这座岛需要 JavaScript 才能浮出水面。<a href="/home/">回 /home</a></p></noscript>
+    <script src="./island.js"></script>
+  </body>
+</html>
