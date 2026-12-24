@@ -585,6 +585,7 @@
 
   function setVisible(view) {
     document.body.dataset.view = view;
+    if (view !== "home") destroyHomeScene();
     els.homeView.hidden = view !== "home";
     els.projectView.hidden = view !== "project";
     els.loginView.hidden = view !== "login";
@@ -892,87 +893,1100 @@
     });
   }
 
+  // ------------------------------------------------------------------
+  // 首页「旅途纪行」场景：Canvas 2D 多层剪影景深 + 时间流转 + 轻交互。
+  // 无外部资源；几何在 resize 时构建为 Path2D，逐帧只做填充/描边。
+  // 预算：≤30fps、离屏/隐藏时暂停 rAF、prefers-reduced-motion 时只画静帧。
+  // ------------------------------------------------------------------
+  const HOME_TIME_KEY = "relumeow-home-time-v1";
+  const HOME_TIMES = ["dawn", "day", "dusk", "night"];
+  const HOME_TIME_LABELS = { dawn: "黎明", day: "白昼", dusk: "黄昏", night: "星夜" };
+  const HOME_COLOR_KEYS = ["skyTop", "skyMid", "skyLow", "sun", "glow", "cloud", "cloudLit", "far", "snow", "mid", "forest", "near", "grass", "fog", "rim", "particle", "window"];
+  const HOME_NUM_KEYS = ["sunX", "sunY", "stars", "lights", "fogA", "rays", "fire", "moon", "magic"];
+  const HOME_PALETTES = (() => {
+    const hex = (value) => [parseInt(value.slice(1, 3), 16), parseInt(value.slice(3, 5), 16), parseInt(value.slice(5, 7), 16)];
+    const src = {
+      dawn: ["#2b3768", "#c77d9b", "#ffc99c", "#fff1d6", "#ffae7d", "#866b98", "#ffd4b6", "#76709f", "#f6dceb", "#4e4f7f", "#323b5f", "#222b47", "#334460", "#f2bcc6", "#ffd8b4", "#ffe6f1", "#ffcf8a",
+        0.8, 0.4, 0.35, 0.45, 0.34, 0.55, 0.2, 0, 0.35],
+      day: ["#3b7bd0", "#8cc3ee", "#e7f4f3", "#fffbe9", "#fff1bc", "#e8eff9", "#ffffff", "#8ea9ca", "#ffffff", "#6d9a90", "#3f7a62", "#3e6b4b", "#5e9150", "#eef6f6", "#fff6dc", "#ffffff", "#ffe4a0",
+        0.72, 0.2, 0, 0, 0.3, 0.25, 0, 0, 0.18],
+      dusk: ["#2a1f4f", "#b9567a", "#ffa85c", "#ffd9a2", "#ff8a4c", "#6b3f6a", "#ffb47c", "#6d4b79", "#ffc8b2", "#4a3461", "#2f2347", "#22192f", "#3b2b3d", "#ff9f8c", "#ffb46c", "#ffd08a", "#ffc46a",
+        0.22, 0.4, 0.22, 0.85, 0.3, 0.6, 0.7, 0, 0.5],
+      night: ["#050a1e", "#132050", "#2d3e7a", "#f4f1ff", "#8ea6ff", "#252f5a", "#8a9be0", "#1d2553", "#bac6f2", "#151c41", "#0f1534", "#0a0f26", "#141c3a", "#5a6cc2", "#aabaff", "#fff1b4", "#ffd27a",
+        0.8, 0.2, 1, 1, 0.22, 0, 1, 1, 0.85],
+    };
+    const out = {};
+    Object.keys(src).forEach((key) => {
+      const row = src[key];
+      const palette = { c: {}, n: {} };
+      HOME_COLOR_KEYS.forEach((name, index) => { palette.c[name] = hex(row[index]); });
+      HOME_NUM_KEYS.forEach((name, index) => { palette.n[name] = row[HOME_COLOR_KEYS.length + index]; });
+      out[key] = palette;
+    });
+    return out;
+  })();
+  let homeScene = null;
+
+  function destroyHomeScene() {
+    if (homeScene) homeScene.destroy();
+    homeScene = null;
+  }
+
+  function createHomeScene(root) {
+    const canvas = root.querySelector("canvas");
+    const ctx = canvas && canvas.getContext ? canvas.getContext("2d") : null;
+    if (!ctx) return { destroy() {} };
+    const reduceQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    let reduce = Boolean(reduceQuery && reduceQuery.matches);
+    const TAU = Math.PI * 2;
+    const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+    const ease = (v) => v * v * (3 - 2 * v);
+    const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+
+    let seedState = 20251224;
+    const rand = () => {
+      seedState = (seedState * 1664525 + 1013904223) >>> 0;
+      return seedState / 4294967296;
+    };
+
+    let W = 0;
+    let H = 0;
+    let dpr = 1;
+    let S = 1;
+    let raf = 0;
+    let last = 0;
+    let clock = 0;
+    let visible = true;
+    let destroyed = false;
+    let geo = null;
+    let starCanvas = null;
+    let paletteDirty = true;
+    let autoFlow = !reduce;
+    let autoTimer = 0;
+    const P = { c: {}, n: {}, s: {} };
+    HOME_COLOR_KEYS.forEach((key) => { P.c[key] = [0, 0, 0]; });
+    const G = {};
+
+    let timeKey = (() => {
+      try {
+        const saved = localStorage.getItem(HOME_TIME_KEY);
+        if (HOME_TIMES.includes(saved)) return saved;
+      } catch (_error) { /* ignore */ }
+      return document.documentElement.dataset.theme === "light" ? "day" : "dusk";
+    })();
+    let mix = 1;
+    const fromPal = { c: {}, n: {} };
+    let fromReady = false;
+
+    const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
+    const PARTICLES = 64;
+    const parts = [];
+    for (let i = 0; i < PARTICLES; i += 1) {
+      parts.push({ x: rand(), y: rand(), vx: 0, vy: 0, r: 0.6 + rand() * 1.4, ph: rand() * TAU, burst: 0 });
+    }
+    const birds = [];
+    for (let i = 0; i < 9; i += 1) birds.push({ x: 0, y: 0, vx: 0, vy: 0, ph: rand() * TAU, life: 0 });
+    const circles = [];
+    for (let i = 0; i < 3; i += 1) circles.push({ x: 0, y: 0, life: 0, r: 0 });
+    let circleSlot = 0;
+
+    function setTime(key, instant) {
+      if (!HOME_TIMES.includes(key)) return;
+      if (key !== timeKey) {
+        // 以「当前看到的颜色」为起点过渡，切换中途再切也不会跳色
+        const base = fromReady ? P : HOME_PALETTES[timeKey];
+        HOME_COLOR_KEYS.forEach((name) => { fromPal.c[name] = base.c[name].slice(); });
+        HOME_NUM_KEYS.forEach((name) => { fromPal.n[name] = base.n[name]; });
+        timeKey = key;
+        mix = instant || reduce ? 1 : 0;
+        if (!instant) {
+          try { localStorage.setItem(HOME_TIME_KEY, key); } catch (_error) { /* ignore */ }
+        }
+      }
+      paletteDirty = true;
+      autoTimer = 0;
+      root.dataset.time = key;
+      root.querySelectorAll("[data-time]").forEach((button) => {
+        if (button.tagName === "BUTTON") button.setAttribute("aria-pressed", String(button.dataset.time === key));
+      });
+      requestStill();
+    }
+
+    function nextTime() {
+      setTime(HOME_TIMES[(HOME_TIMES.indexOf(timeKey) + 1) % HOME_TIMES.length]);
+    }
+
+    function updatePalette() {
+      const b = HOME_PALETTES[timeKey];
+      const a = mix < 1 ? fromPal : b;
+      const t = ease(clamp01(mix));
+      HOME_COLOR_KEYS.forEach((key) => {
+        const ca = a.c[key];
+        const cb = b.c[key];
+        const out = P.c[key];
+        out[0] = ca[0] + (cb[0] - ca[0]) * t;
+        out[1] = ca[1] + (cb[1] - ca[1]) * t;
+        out[2] = ca[2] + (cb[2] - ca[2]) * t;
+        P.s[key] = rgba(out, 1);
+      });
+      HOME_NUM_KEYS.forEach((key) => { P.n[key] = a.n[key] + (b.n[key] - a.n[key]) * t; });
+      // 太阳 / 月亮沿弧线移动，而不是直线穿过天空
+      if (a !== b) P.n.sunY -= Math.sin(Math.PI * t) * 0.12;
+      fromReady = true;
+      const sky = ctx.createLinearGradient(0, 0, 0, H * 0.82);
+      sky.addColorStop(0, P.s.skyTop);
+      sky.addColorStop(0.55, P.s.skyMid);
+      sky.addColorStop(1, P.s.skyLow);
+      G.sky = sky;
+      const glowR = Math.max(W, H) * 0.42;
+      const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, glowR);
+      glow.addColorStop(0, rgba(P.c.glow, 0.55));
+      glow.addColorStop(0.18, rgba(P.c.glow, 0.22));
+      glow.addColorStop(1, rgba(P.c.glow, 0));
+      G.glow = glow;
+      G.glowR = glowR;
+      const fogA = P.n.fogA;
+      const fog1 = ctx.createLinearGradient(0, H * 0.46, 0, H * 0.7);
+      fog1.addColorStop(0, rgba(P.c.fog, 0));
+      fog1.addColorStop(0.55, rgba(P.c.fog, fogA));
+      fog1.addColorStop(1, rgba(P.c.fog, 0));
+      G.fog1 = fog1;
+      const fog2 = ctx.createLinearGradient(0, H * 0.66, 0, H * 0.84);
+      fog2.addColorStop(0, rgba(P.c.fog, 0));
+      fog2.addColorStop(0.5, rgba(P.c.fog, fogA * 0.8));
+      fog2.addColorStop(1, rgba(P.c.fog, 0));
+      G.fog2 = fog2;
+      const lantern = ctx.createRadialGradient(0, 0, 0, 0, 0, 70 * S);
+      lantern.addColorStop(0, rgba(P.c.window, 0.55));
+      lantern.addColorStop(1, rgba(P.c.window, 0));
+      G.lantern = lantern;
+      paletteDirty = false;
+    }
+
+    // ---------- 几何：resize 时构建一次 ----------
+    function ridge(points) {
+      const path = new Path2D();
+      points.forEach((p, i) => (i ? path.lineTo(p[0], p[1]) : path.moveTo(p[0], p[1])));
+      return path;
+    }
+
+    function filledFrom(points, bottom) {
+      const path = ridge(points);
+      path.lineTo(points[points.length - 1][0], bottom);
+      path.lineTo(points[0][0], bottom);
+      path.closePath();
+      return path;
+    }
+
+    function buildGeometry() {
+      seedState = 7771;
+      const M = 60;
+      const step = Math.max(4, W / 260);
+      const farPts = [];
+      const snow = new Path2D();
+      const snowLine = H * 0.4;
+      const farY = (x) => {
+        const u = x / W;
+        const peaks = Math.pow(1 - Math.abs(Math.sin(u * 4.3 + 0.9)), 2.4) * 0.24
+          + Math.pow(1 - Math.abs(Math.sin(u * 9.7 + 2.1)), 2.2) * 0.09
+          + Math.pow(1 - Math.abs(Math.sin(u * 23 + 0.3)), 3) * 0.02
+          + Math.sin(u * 41) * 0.004;
+        return H * (0.585 - peaks);
+      };
+      // 更远一层：淡、矮、起伏缓 → 空气透视
+      const hazePts = [];
+      for (let x = -M; x <= W + M; x += step * 2) {
+        const u = x / W;
+        hazePts.push([x, H * (0.5 - Math.pow(1 - Math.abs(Math.sin(u * 2.6 + 2.4)), 2) * 0.16 - Math.sin(u * 13) * 0.01)]);
+      }
+      for (let x = -M; x <= W + M; x += step) farPts.push([x, farY(x)]);
+      // 雪顶：沿山脊向下一条锯齿带，止于雪线
+      let inSnow = false;
+      let run = [];
+      const flushSnow = () => {
+        if (run.length > 2) {
+          run.forEach((p, i) => (i ? snow.lineTo(p[0], p[1]) : snow.moveTo(p[0], p[1])));
+          for (let i = run.length - 1; i >= 0; i -= 1) {
+            const p = run[i];
+            const jag = (Math.sin(p[0] * 0.21) + Math.sin(p[0] * 0.067) + Math.sin(p[0] * 0.53) * 0.6) * 5 * S;
+            snow.lineTo(p[0], Math.max(p[1], Math.min(snowLine + jag, p[1] + 34 * S + jag)));
+          }
+          snow.closePath();
+        }
+        run = [];
+      };
+      farPts.forEach((p) => {
+        if (p[1] < snowLine) { inSnow = true; run.push(p); } else if (inSnow) { inSnow = false; flushSnow(); }
+      });
+      flushSnow();
+
+      const midY = (x) => {
+        const u = x / W;
+        return H * (0.685 - 0.055 * Math.sin(u * 3.1 + 0.5) - 0.028 * Math.sin(u * 7.3 + 1.1) - 0.006 * Math.sin(u * 23));
+      };
+      const midPts = [];
+      for (let x = -M; x <= W + M; x += step) midPts.push([x, midY(x)]);
+
+      // 古城遗迹（中景山丘上）
+      const ruins = new Path2D();
+      const ruinX = W * 0.6;
+      const ruinBase = midY(ruinX) + 4 * S;
+      const tower = (cx, w, h, broken) => {
+        const top = ruinBase - h;
+        ruins.moveTo(cx - w / 2, ruinBase);
+        ruins.lineTo(cx - w / 2, top);
+        if (broken) {
+          ruins.lineTo(cx - w * 0.2, top + 8 * S);
+          ruins.lineTo(cx, top - 4 * S);
+          ruins.lineTo(cx + w * 0.25, top + 14 * S);
+          ruins.lineTo(cx + w / 2, top + 6 * S);
+        } else {
+          const merlons = 4;
+          const mw = w / (merlons * 2 - 1);
+          for (let i = 0; i < merlons * 2 - 1; i += 1) {
+            const x0 = cx - w / 2 + i * mw;
+            const y0 = i % 2 === 0 ? top - 5 * S : top;
+            ruins.lineTo(x0, y0);
+            ruins.lineTo(x0 + mw, y0);
+          }
+        }
+        ruins.lineTo(cx + w / 2, ruinBase);
+        ruins.closePath();
+      };
+      tower(ruinX - 34 * S, 16 * S, 62 * S, false);
+      tower(ruinX + 30 * S, 13 * S, 44 * S, true);
+      tower(ruinX + 2 * S, 22 * S, 86 * S, false);
+      // 断拱
+      const archL = ruinX + 44 * S;
+      const archW = 42 * S;
+      const archTop = ruinBase - 34 * S;
+      ruins.moveTo(archL, ruinBase);
+      ruins.lineTo(archL, archTop);
+      ruins.lineTo(archL + archW * 0.7, archTop - 3 * S);
+      ruins.lineTo(archL + archW * 0.6, archTop + 6 * S);
+      ruins.lineTo(archL + archW, archTop + 10 * S);
+      ruins.lineTo(archL + archW, ruinBase);
+      ruins.lineTo(archL + archW - 7 * S, ruinBase);
+      ruins.arc(archL + archW / 2, ruinBase - 8 * S, archW / 2 - 7 * S, 0, Math.PI, true);
+      ruins.lineTo(archL + 7 * S, ruinBase);
+      ruins.closePath();
+      // 尖塔窗口
+      const ruinWindows = [[ruinX - 1 * S, ruinBase - 66 * S], [ruinX + 3 * S, ruinBase - 50 * S], [ruinX - 35 * S, ruinBase - 40 * S]];
+
+      // 风车 + 小镇
+      const millX = W * 0.17;
+      const millBase = midY(millX) + 3 * S;
+      const mill = new Path2D();
+      mill.moveTo(millX - 9 * S, millBase);
+      mill.lineTo(millX - 5 * S, millBase - 40 * S);
+      mill.lineTo(millX, millBase - 47 * S);
+      mill.lineTo(millX + 5 * S, millBase - 40 * S);
+      mill.lineTo(millX + 9 * S, millBase);
+      mill.closePath();
+      const hub = [millX, millBase - 40 * S];
+      const town = new Path2D();
+      const townWindows = [];
+      for (let i = 0; i < 7; i += 1) {
+        const hx = W * 0.23 + i * 17 * S + rand() * 6 * S;
+        const base = midY(hx) + 6 * S;
+        const w = (10 + rand() * 7) * S;
+        const h = (9 + rand() * 9) * S;
+        town.rect(hx - w / 2, base - h, w, h + 2);
+        town.moveTo(hx - w / 2 - 2 * S, base - h);
+        town.lineTo(hx, base - h - (8 + rand() * 6) * S);
+        town.lineTo(hx + w / 2 + 2 * S, base - h);
+        town.closePath();
+        if (rand() > 0.3) townWindows.push([hx - 1.5 * S, base - h * 0.6]);
+      }
+
+      // 森林带：针叶树三角
+      const forestY = (x) => H * (0.765 - 0.02 * Math.sin((x / W) * 4 + 2));
+      const forest = new Path2D();
+      const forestPts = [];
+      for (let x = -M; x <= W + M; x += step) forestPts.push([x, forestY(x)]);
+      forestPts.forEach((p, i) => (i ? forest.lineTo(p[0], p[1]) : forest.moveTo(p[0], p[1])));
+      forest.lineTo(W + M, H);
+      forest.lineTo(-M, H);
+      forest.closePath();
+      const forestRim = new Path2D();
+      for (let x = -M; x <= W + M; x += (7 + rand() * 9) * S) {
+        const grove = Math.sin(x * 0.011) + Math.sin(x * 0.0043 + 1);
+        if (grove < -0.6 && rand() < 0.85) continue;
+        const base = forestY(x) + 6 * S;
+        const h = (18 + rand() * 26 + Math.max(0, grove) * 12) * S;
+        const w = h * (0.26 + rand() * 0.08);
+        forest.moveTo(x - w, base);
+        forest.lineTo(x - w * 0.45, base - h * 0.42);
+        forest.lineTo(x - w * 0.7, base - h * 0.4);
+        forest.lineTo(x, base - h);
+        forest.lineTo(x + w * 0.7, base - h * 0.4);
+        forest.lineTo(x + w * 0.45, base - h * 0.42);
+        forest.lineTo(x + w, base);
+        forest.closePath();
+        forestRim.moveTo(x - w * 0.7, base - h * 0.4);
+        forestRim.lineTo(x, base - h);
+      }
+
+      // 近景草坡 + 石板路 + 灯笼 + 旅人剪影
+      const nearY = (x) => {
+        const u = x / W;
+        return H * (0.905 - 0.11 * ease(clamp01((u - 0.3) / 0.7)) + 0.008 * Math.sin(u * 9));
+      };
+      const nearPts = [];
+      for (let x = -M; x <= W + M; x += step) nearPts.push([x, nearY(x)]);
+      const nearRidge = ridge(nearPts);
+      const near = filledFrom(nearPts, H + 4);
+      const road = new Path2D();
+      const travelerX = W * 0.735;
+      road.moveTo(W * 0.5, H + 4);
+      road.quadraticCurveTo(W * 0.66, nearY(W * 0.66) + 20 * S, travelerX, nearY(travelerX) + 2 * S);
+      road.quadraticCurveTo(W * 0.8, nearY(W * 0.8) - 2 * S, W * 0.93, nearY(W * 0.93) + 1);
+      const lanternX = W * 0.84;
+      const lanternBase = nearY(lanternX) + 2 * S;
+      const lantern = new Path2D();
+      lantern.rect(lanternX - 1.2 * S, lanternBase - 36 * S, 2.4 * S, 36 * S);
+      lantern.moveTo(lanternX, lanternBase - 36 * S);
+      lantern.lineTo(lanternX + 9 * S, lanternBase - 36 * S);
+      lantern.rect(lanternX + 6 * S, lanternBase - 34 * S, 6 * S, 8 * S);
+      const traveler = new Path2D();
+      const tb = nearY(travelerX) + 3 * S;
+      // 没有脸的斗篷剪影：兜帽 + 斗篷 + 法杖
+      traveler.moveTo(travelerX - 7 * S, tb);
+      traveler.quadraticCurveTo(travelerX - 6 * S, tb - 14 * S, travelerX - 3.4 * S, tb - 22 * S);
+      traveler.quadraticCurveTo(travelerX - 4 * S, tb - 30 * S, travelerX + 0.5 * S, tb - 31 * S);
+      traveler.quadraticCurveTo(travelerX + 4.5 * S, tb - 30 * S, travelerX + 3.6 * S, tb - 22 * S);
+      traveler.quadraticCurveTo(travelerX + 7 * S, tb - 12 * S, travelerX + 8 * S, tb);
+      traveler.closePath();
+      traveler.rect(travelerX + 8.5 * S, tb - 34 * S, 1.3 * S, 34 * S);
+      const staffTip = [travelerX + 9.2 * S, tb - 35 * S];
+
+      const grass = [];
+      const grassCount = Math.min(150, Math.round(W / 7));
+      for (let i = 0; i < grassCount; i += 1) {
+        const x = (i / grassCount) * (W + 40) - 20 + rand() * 6;
+        grass.push({ x, h: (10 + rand() * 22) * S, ph: rand() * TAU, lit: rand() < 0.25 });
+      }
+
+      const cloudShapes = [];
+      for (let i = 0; i < 6; i += 1) {
+        const path = new Path2D();
+        const width = (70 + rand() * 110) * S;
+        const puffs = 6 + Math.floor(rand() * 4);
+        for (let k = 0; k < puffs; k += 1) {
+          const t = k / (puffs - 1);
+          const r = (8 + Math.sin(t * Math.PI) * 16 + rand() * 7) * S;
+          path.moveTo(t * width - r, -r * 0.4);
+          path.arc(t * width, -r * 0.4, r, Math.PI, TAU);
+          path.closePath();
+        }
+        path.rect(-6 * S, -14 * S, width + 12 * S, 14 * S);
+        cloudShapes.push({ path, width, x: (i / 6) * W * 1.1 + rand() * 60, y: H * (0.1 + rand() * 0.22), speed: (4 + rand() * 6) * S, depth: 0.3 + rand() * 0.5 });
+      }
+      // 长条薄云（黄昏/黎明的光带）
+      const streaks = new Path2D();
+      for (let i = 0; i < 7; i += 1) {
+        const sx = rand() * W;
+        const sy = H * (0.2 + rand() * 0.22);
+        const rx = (120 + rand() * 220) * S;
+        const ry = (2 + rand() * 4) * S;
+        streaks.moveTo(sx + rx, sy);
+        streaks.ellipse(sx, sy, rx, ry, 0, 0, TAU);
+      }
+
+      return {
+        far: filledFrom(farPts, H), farRidge: ridge(farPts), snow,
+        mid: filledFrom(midPts, H), midRidge: ridge(midPts), ruins, ruinWindows, ruinTop: ruinBase - 86 * S, ruinX,
+        mill, hub, town, townWindows, forest, forestRim, forestY,
+        near, nearRidge, road, lantern, lanternLight: [lanternX + 9 * S, lanternBase - 30 * S], traveler, staffTip,
+        grass, cloudShapes, streaks, haze: filledFrom(hazePts, H),
+      };
+    }
+
+    function buildStars() {
+      starCanvas = document.createElement("canvas");
+      starCanvas.width = Math.ceil((W + 40) * dpr);
+      starCanvas.height = Math.ceil(H * 0.7 * dpr);
+      const sc = starCanvas.getContext("2d");
+      sc.scale(dpr, dpr);
+      seedState = 4242;
+      // 星河：沿一条斜带撒密集暗点
+      const band = sc.createLinearGradient(0, H * 0.6, W, 0);
+      band.addColorStop(0, "rgba(150,160,255,0)");
+      band.addColorStop(0.5, "rgba(170,175,255,0.10)");
+      band.addColorStop(1, "rgba(150,160,255,0)");
+      sc.save();
+      sc.translate(W / 2, H * 0.32);
+      sc.rotate(-Math.atan2(H * 0.45, W + 40));
+      sc.fillStyle = band;
+      sc.fillRect(-W, -H * 0.07, W * 2, H * 0.14);
+      sc.restore();
+      for (let i = 0; i < 900; i += 1) {
+        const t = rand();
+        const off = (rand() - 0.5) * (rand() - 0.5) * H * 0.5;
+        const x = t * (W + 40);
+        const y = H * 0.55 - t * H * 0.45 + off;
+        sc.fillStyle = `rgba(220,225,255,${0.05 + rand() * 0.16})`;
+        sc.fillRect(x, y, 1, 1);
+      }
+      for (let i = 0; i < 170; i += 1) {
+        const r = rand() < 0.08 ? 1.4 : 0.6 + rand() * 0.6;
+        sc.fillStyle = `rgba(255,250,240,${0.35 + rand() * 0.6})`;
+        sc.beginPath();
+        sc.arc(rand() * (W + 40), rand() * H * 0.62, r, 0, TAU);
+        sc.fill();
+      }
+    }
+
+    function resize() {
+      const rect = root.getBoundingClientRect();
+      const nextW = Math.max(1, Math.round(rect.width));
+      const nextH = Math.max(1, Math.round(rect.height));
+      if (nextW === W && nextH === H && geo) return;
+      W = nextW;
+      H = nextH;
+      dpr = Math.min(window.devicePixelRatio || 1, W < 700 ? 2 : 1.5);
+      S = Math.max(0.65, Math.min(1.35, Math.min(W / 1100, H / 480)));
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      geo = buildGeometry();
+      buildStars();
+      paletteDirty = true;
+      requestStill();
+    }
+
+    // ---------- 交互 ----------
+    function sunPoint() {
+      return [P.n.sunX * W + pointer.x * 3, P.n.sunY * H + pointer.y * 2];
+    }
+
+    function burst(x, y, count) {
+      let made = 0;
+      for (let i = 0; i < parts.length && made < count; i += 1) {
+        const p = parts[(i + Math.floor(clock * 7)) % parts.length];
+        if (p.burst > 0) continue;
+        const a = rand() * TAU;
+        const v = (30 + rand() * 90) * S;
+        p.x = x / W;
+        p.y = y / H;
+        p.vx = Math.cos(a) * v;
+        p.vy = Math.sin(a) * v - 30 * S;
+        p.burst = 1.4 + rand();
+        made += 1;
+      }
+    }
+
+    function scareBirds(x, y) {
+      birds.forEach((bird, i) => {
+        bird.x = x + (rand() - 0.5) * 40 * S;
+        bird.y = y - rand() * 12 * S;
+        const dir = x < W / 2 ? 1 : -1;
+        bird.vx = dir * (50 + rand() * 50) * S;
+        bird.vy = -(40 + rand() * 40) * S;
+        bird.life = 6 + i * 0.2;
+        bird.ph = rand() * TAU;
+      });
+    }
+
+    function onClick(event) {
+      if (event.target.closest("a, button")) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const sun = sunPoint();
+      if (Math.hypot(x - sun[0], y - sun[1]) < 46 * S + 10) {
+        nextTime();
+        return;
+      }
+      if (reduce) return;
+      const fy = geo.forestY(x);
+      if (y > fy - 40 * S && y < fy + 22 * S) {
+        scareBirds(x, fy - 10 * S);
+        return;
+      }
+      const c = circles[circleSlot];
+      circleSlot = (circleSlot + 1) % circles.length;
+      c.x = x;
+      c.y = y;
+      c.r = (36 + rand() * 18) * S;
+      c.life = 1;
+      burst(x, y, 22);
+    }
+
+    function onMove(event) {
+      if (reduce) return;
+      const rect = canvas.getBoundingClientRect();
+      pointer.tx = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      pointer.ty = ((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+    }
+
+    function onLeave() {
+      pointer.tx = 0;
+      pointer.ty = 0;
+    }
+
+    // ---------- 逐帧 ----------
+    function step(dt) {
+      clock += dt;
+      if (mix < 1) {
+        mix = Math.min(1, mix + dt / 2.2);
+        paletteDirty = true;
+      }
+      if (autoFlow) {
+        autoTimer += dt;
+        if (autoTimer > 40) nextTime();
+      }
+      pointer.x += (pointer.tx * 10 - pointer.x) * Math.min(1, dt * 3);
+      pointer.y += (pointer.ty * 10 - pointer.y) * Math.min(1, dt * 3);
+      const wind = Math.sin(clock * 0.4) * 6 + 10;
+      parts.forEach((p) => {
+        if (p.burst > 0) {
+          p.burst -= dt;
+          p.vy += 22 * S * dt;
+          p.vx *= 1 - dt * 1.2;
+          p.x += (p.vx * dt) / W;
+          p.y += (p.vy * dt) / H;
+          return;
+        }
+        p.ph += dt * (0.6 + p.r * 0.3);
+        if (P.n.fire > 0.5) {
+          p.x += (Math.cos(p.ph) * 8 * dt) / W;
+          p.y += (Math.sin(p.ph * 0.7) * 6 * dt - 3 * dt) / H;
+        } else {
+          p.x += ((wind + p.r * 6) * dt * S) / W;
+          p.y += ((8 + Math.sin(p.ph) * 10) * dt * S) / H;
+        }
+        if (p.x > 1.05) p.x = -0.05;
+        if (p.x < -0.05) p.x = 1.05;
+        if (p.y > 1.02) p.y = 0.35 + rand() * 0.2;
+        if (p.y < 0.3) p.y = 0.98;
+      });
+      birds.forEach((bird) => {
+        if (bird.life <= 0) return;
+        bird.life -= dt;
+        bird.ph += dt * 12;
+        bird.x += bird.vx * dt;
+        bird.y += bird.vy * dt;
+        bird.vy *= 1 - dt * 0.35;
+      });
+      circles.forEach((c) => { if (c.life > 0) c.life -= dt / 3; });
+      geo.cloudShapes.forEach((cloud) => {
+        cloud.x += cloud.speed * dt;
+        if (cloud.x > W + 40) cloud.x = -cloud.width - 40;
+      });
+    }
+
+    function drawMagicCircle(x, y, r, alpha, spin) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(1, 0.38);
+      ctx.rotate(spin);
+      ctx.strokeStyle = rgba(P.c.rim, alpha);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, TAU);
+      ctx.moveTo(r * 0.82, 0);
+      ctx.arc(0, 0, r * 0.82, 0, TAU);
+      for (let k = 0; k < 6; k += 1) {
+        const a = (k / 6) * TAU;
+        const b = ((k + 2) / 6) * TAU;
+        ctx.moveTo(Math.cos(a) * r * 0.82, Math.sin(a) * r * 0.82);
+        ctx.lineTo(Math.cos(b) * r * 0.82, Math.sin(b) * r * 0.82);
+      }
+      for (let k = 0; k < 24; k += 1) {
+        const a = (k / 24) * TAU;
+        const len = k % 3 === 0 ? 0.08 : 0.04;
+        ctx.moveTo(Math.cos(a) * r * 0.86, Math.sin(a) * r * 0.86);
+        ctx.lineTo(Math.cos(a) * r * (0.86 + len), Math.sin(a) * r * (0.86 + len));
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function draw() {
+      if (!geo) return;
+      if (paletteDirty) updatePalette();
+      const c = P.c;
+      const n = P.n;
+      const t = clock;
+      const px = pointer.x;
+      const py = pointer.y;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.fillStyle = G.sky;
+      ctx.fillRect(0, 0, W, H);
+
+      if (n.stars > 0.02) {
+        ctx.globalAlpha = n.stars * (0.85 + Math.sin(t * 0.7) * 0.15);
+        ctx.drawImage(starCanvas, 0, 0, starCanvas.width, starCanvas.height, -20 - px * 0.6, -py * 0.4, W + 40, H * 0.7);
+        ctx.globalAlpha = 1;
+      }
+
+      // 太阳 / 月亮 + 光晕 + 光束
+      const sun = sunPoint();
+      ctx.save();
+      ctx.translate(sun[0], sun[1]);
+      ctx.globalCompositeOperation = "lighter";
+      ctx.fillStyle = G.glow;
+      ctx.fillRect(-G.glowR, -G.glowR, G.glowR * 2, G.glowR * 2);
+      if (n.rays > 0.05) {
+        ctx.rotate(Math.sin(t * 0.05) * 0.2);
+        ctx.fillStyle = rgba(c.glow, 0.05 * n.rays);
+        ctx.beginPath();
+        for (let k = 0; k < 7; k += 1) {
+          const a = (k / 7) * Math.PI + 0.15;
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(a - 0.04) * W, Math.sin(a - 0.04) * W);
+          ctx.lineTo(Math.cos(a + 0.04) * W, Math.sin(a + 0.04) * W);
+        }
+        ctx.fill();
+      }
+      ctx.restore();
+      const sunR = (n.moon > 0.5 ? 20 : 26) * S;
+      ctx.fillStyle = P.s.sun;
+      ctx.beginPath();
+      ctx.arc(sun[0], sun[1], sunR, 0, TAU);
+      ctx.fill();
+      if (n.moon > 0.05) {
+        ctx.fillStyle = rgba(c.cloudLit, 0.25 * n.moon);
+        ctx.beginPath();
+        ctx.arc(sun[0] - sunR * 0.3, sun[1] - sunR * 0.2, sunR * 0.22, 0, TAU);
+        ctx.arc(sun[0] + sunR * 0.35, sun[1] + sunR * 0.3, sunR * 0.15, 0, TAU);
+        ctx.fill();
+      }
+
+      ctx.save();
+      ctx.translate(-px * 0.3 + Math.sin(t * 0.03) * 20, 0);
+      ctx.fillStyle = rgba(c.cloudLit, 0.1 + n.rays * 0.3);
+      ctx.fill(geo.streaks);
+      ctx.restore();
+
+      // 云：先画上沿受光，再画云体 → 动画背景常见的亮边
+      geo.cloudShapes.forEach((cloud) => {
+        const cx = cloud.x - px * cloud.depth * 0.6;
+        const cy = cloud.y + Math.sin(t * 0.2 + cloud.width) * 2;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(1, 0.72);
+        ctx.fillStyle = rgba(c.cloudLit, 0.8);
+        ctx.translate(0, -3 * S);
+        ctx.fill(cloud.path);
+        ctx.translate(1.5 * S, 3 * S);
+        ctx.fillStyle = rgba(c.cloud, 0.86);
+        ctx.fill(cloud.path);
+        ctx.restore();
+      });
+
+      ctx.save();
+      ctx.translate(-px * 0.25, -py * 0.08);
+      ctx.fillStyle = rgba(c.far, 0.42);
+      ctx.fill(geo.haze);
+      ctx.restore();
+
+      // 远山 + 雪顶 + 山脊高光
+      ctx.save();
+      ctx.translate(-px * 0.5, -py * 0.15);
+      ctx.fillStyle = P.s.far;
+      ctx.fill(geo.far);
+      ctx.fillStyle = rgba(c.snow, 0.9);
+      ctx.fill(geo.snow);
+      ctx.strokeStyle = rgba(c.rim, 0.55);
+      ctx.lineWidth = 1.2;
+      ctx.stroke(geo.farRidge);
+      ctx.restore();
+      ctx.fillStyle = G.fog1;
+      ctx.fillRect(0, H * 0.46, W, H * 0.24);
+
+      // 中景：丘陵、古城、风车、小镇
+      const mx = -px * 1;
+      const my = -py * 0.3;
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.fillStyle = P.s.mid;
+      ctx.fill(geo.mid);
+      ctx.fill(geo.town);
+      ctx.fill(geo.mill);
+      ctx.fill(geo.ruins);
+      ctx.strokeStyle = rgba(c.rim, 0.4);
+      ctx.lineWidth = 1;
+      ctx.stroke(geo.midRidge);
+      ctx.stroke(geo.ruins);
+      // 风车叶片
+      ctx.save();
+      ctx.translate(geo.hub[0], geo.hub[1]);
+      ctx.rotate(t * 0.5);
+      ctx.strokeStyle = P.s.mid;
+      ctx.lineWidth = 2.2 * S;
+      ctx.beginPath();
+      for (let k = 0; k < 4; k += 1) {
+        const a = (k / 4) * TAU;
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * 24 * S, Math.sin(a) * 24 * S);
+      }
+      ctx.stroke();
+      ctx.lineWidth = 5 * S;
+      ctx.globalAlpha = 0.75;
+      ctx.beginPath();
+      for (let k = 0; k < 4; k += 1) {
+        const a = (k / 4) * TAU;
+        ctx.moveTo(Math.cos(a) * 8 * S, Math.sin(a) * 8 * S);
+        ctx.lineTo(Math.cos(a) * 23 * S, Math.sin(a) * 23 * S);
+      }
+      ctx.stroke();
+      ctx.restore();
+      // 窗灯
+      if (n.lights > 0.03) {
+        ctx.fillStyle = rgba(c.window, n.lights * (0.85 + Math.sin(t * 2.3) * 0.08));
+        geo.townWindows.forEach((w) => ctx.fillRect(w[0], w[1], 3 * S, 3 * S));
+        geo.ruinWindows.forEach((w) => ctx.fillRect(w[0], w[1], 2.5 * S, 4 * S));
+      }
+      // 遗迹上空：魔法阵 + 浮空书
+      const magicA = 0.12 + n.magic * 0.35;
+      drawMagicCircle(geo.ruinX + 2 * S, geo.ruinTop - 22 * S, 46 * S, magicA, t * 0.15);
+      ctx.fillStyle = rgba(c.window, 0.25 + n.magic * 0.6);
+      for (let k = 0; k < 3; k += 1) {
+        const bx = geo.ruinX + (k - 1) * 38 * S;
+        const by = geo.ruinTop - 30 * S + Math.sin(t * 0.9 + k * 2) * 5 * S - (k === 1 ? 18 * S : 0);
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(Math.sin(t * 0.6 + k) * 0.25);
+        ctx.beginPath();
+        ctx.moveTo(-6 * S, 0);
+        ctx.lineTo(0, 2 * S);
+        ctx.lineTo(6 * S, 0);
+        ctx.lineTo(6 * S, -5 * S);
+        ctx.lineTo(0, -3 * S);
+        ctx.lineTo(-6 * S, -5 * S);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+
+      // 森林
+      ctx.save();
+      ctx.translate(-px * 1.5, -py * 0.45);
+      ctx.fillStyle = P.s.forest;
+      ctx.fill(geo.forest);
+      ctx.strokeStyle = rgba(c.rim, 0.28);
+      ctx.lineWidth = 1;
+      ctx.stroke(geo.forestRim);
+      ctx.restore();
+      ctx.fillStyle = G.fog2;
+      ctx.fillRect(0, H * 0.66, W, H * 0.18);
+
+      // 飞鸟
+      ctx.strokeStyle = rgba(c.near, 0.9);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      birds.forEach((bird) => {
+        if (bird.life <= 0) return;
+        const flap = Math.sin(bird.ph) * 4 * S;
+        ctx.moveTo(bird.x - 5 * S, bird.y - flap);
+        ctx.quadraticCurveTo(bird.x - 2 * S, bird.y - 1, bird.x, bird.y + 1);
+        ctx.quadraticCurveTo(bird.x + 2 * S, bird.y - 1, bird.x + 5 * S, bird.y - flap);
+      });
+      ctx.stroke();
+
+      // 近景草坡
+      ctx.save();
+      ctx.translate(-px * 2.2, -py * 0.6);
+      ctx.fillStyle = P.s.near;
+      ctx.fill(geo.near);
+      ctx.strokeStyle = rgba(c.rim, 0.35);
+      ctx.lineWidth = 1.2;
+      ctx.stroke(geo.nearRidge);
+      ctx.strokeStyle = rgba(c.rim, 0.16);
+      ctx.lineWidth = 7 * S;
+      ctx.stroke(geo.road);
+      ctx.fillStyle = P.s.near;
+      ctx.fill(geo.lantern);
+      ctx.fill(geo.traveler);
+      ctx.strokeStyle = rgba(c.rim, 0.5);
+      ctx.lineWidth = 1;
+      ctx.stroke(geo.traveler);
+      if (n.lights > 0.03) {
+        ctx.globalCompositeOperation = "lighter";
+        const flick = 0.85 + Math.sin(t * 7) * 0.05 + Math.sin(t * 3.1) * 0.05;
+        ctx.globalAlpha = n.lights * flick;
+        ctx.translate(geo.lanternLight[0], geo.lanternLight[1]);
+        ctx.fillStyle = G.lantern;
+        ctx.fillRect(-70 * S, -70 * S, 140 * S, 140 * S);
+        ctx.fillStyle = P.s.window;
+        ctx.fillRect(-2 * S, -2 * S, 4 * S, 5 * S);
+        ctx.translate(geo.staffTip[0] - geo.lanternLight[0], geo.staffTip[1] - geo.lanternLight[1]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 2.2 * S, 0, TAU);
+        ctx.fill();
+        ctx.globalAlpha = n.lights * 0.25;
+        ctx.beginPath();
+        ctx.arc(0, 0, 7 * S, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // 光粒 / 花瓣 / 萤火（一次 path 批量绘制）
+      const fire = n.fire;
+      ctx.globalCompositeOperation = fire > 0.5 ? "lighter" : "source-over";
+      ctx.fillStyle = rgba(c.particle, fire > 0.5 ? 0.85 : 0.75);
+      ctx.beginPath();
+      parts.forEach((p) => {
+        const x = p.x * W - px * 1.8;
+        const y = p.y * H;
+        if (fire > 0.5 || p.burst > 0) {
+          const pulse = 0.6 + Math.sin(p.ph * 2.2) * 0.4;
+          ctx.moveTo(x + p.r * pulse * S + 0.6, y);
+          ctx.arc(x, y, p.r * pulse * S + 0.6, 0, TAU);
+        } else {
+          ctx.moveTo(x + p.r * 2.4 * S, y);
+          ctx.ellipse(x, y, p.r * 2.4 * S, p.r * 1.1 * S, p.ph, 0, TAU);
+        }
+      });
+      ctx.fill();
+      if (fire > 0.5) {
+        ctx.fillStyle = rgba(c.particle, 0.08 * fire);
+        ctx.beginPath();
+        parts.forEach((p, i) => {
+          if (i % 2) return;
+          const x = p.x * W - px * 1.8;
+          const y = p.y * H;
+          ctx.moveTo(x + 7 * S, y);
+          ctx.arc(x, y, 7 * S, 0, TAU);
+        });
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = "source-over";
+
+      circles.forEach((circle) => {
+        if (circle.life <= 0) return;
+        const life = circle.life;
+        drawMagicCircle(circle.x, circle.y, circle.r * (1.25 - life * 0.25), Math.min(1, life * 1.6) * 0.9, t * 0.8);
+      });
+
+      // 前景草叶：随风摆，一次 stroke
+      const sway = Math.sin(t * 0.8) * 0.5 + 0.5;
+      ctx.save();
+      ctx.translate(-px * 3, 0);
+      ctx.lineCap = "round";
+      ctx.lineWidth = 1.6 * S;
+      ctx.strokeStyle = P.s.grass;
+      ctx.beginPath();
+      geo.grass.forEach((g) => {
+        const bend = (Math.sin(t * 1.4 + g.ph + g.x * 0.01) * 0.5 + sway) * g.h * 0.35;
+        ctx.moveTo(g.x, H + 2);
+        ctx.quadraticCurveTo(g.x + bend * 0.3, H - g.h * 0.55, g.x + bend, H - g.h);
+      });
+      ctx.stroke();
+      ctx.strokeStyle = rgba(c.rim, 0.35);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      geo.grass.forEach((g) => {
+        if (!g.lit) return;
+        const bend = (Math.sin(t * 1.4 + g.ph + g.x * 0.01) * 0.5 + sway) * g.h * 0.35;
+        ctx.moveTo(g.x + bend * 0.3, H - g.h * 0.55);
+        ctx.lineTo(g.x + bend, H - g.h);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function requestStill() {
+      if (!reduce && raf) return;
+      if (!geo) return;
+      if (reduce) mix = 1;
+      paletteDirty = true;
+      draw();
+    }
+
+    function loop(now) {
+      raf = 0;
+      if (destroyed) return;
+      raf = requestAnimationFrame(loop);
+      if (now - last < 32) return; // ≈30fps
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      step(dt);
+      draw();
+    }
+
+    function syncRunning() {
+      const should = !destroyed && !reduce && visible && !document.hidden && root.isConnected;
+      if (should && !raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(loop);
+      } else if (!should && raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    }
+
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => resize()) : null;
+    const intersection = typeof IntersectionObserver === "function"
+      ? new IntersectionObserver((entries) => {
+        visible = entries.some((entry) => entry.isIntersecting);
+        syncRunning();
+      })
+      : null;
+    const onVisibility = () => syncRunning();
+    const onWindowResize = () => resize();
+    const onReduceChange = () => {
+      reduce = Boolean(reduceQuery && reduceQuery.matches);
+      if (reduce) autoFlow = false;
+      syncRunning();
+      requestStill();
+    };
+    const onControls = (event) => {
+      const timeButton = event.target.closest("button[data-time]");
+      if (timeButton) {
+        setTime(timeButton.dataset.time);
+        return;
+      }
+      const autoButton = event.target.closest("button[data-scene-auto]");
+      if (autoButton) {
+        autoFlow = !autoFlow && !reduce;
+        autoTimer = 0;
+        autoButton.setAttribute("aria-pressed", String(autoFlow));
+      }
+    };
+
+    root.addEventListener("click", onControls);
+    canvas.addEventListener("click", onClick);
+    root.addEventListener("pointermove", onMove);
+    root.addEventListener("pointerleave", onLeave);
+    document.addEventListener("visibilitychange", onVisibility);
+    if (resizeObserver) resizeObserver.observe(root);
+    else window.addEventListener("resize", onWindowResize);
+    if (intersection) intersection.observe(root);
+    if (reduceQuery && reduceQuery.addEventListener) reduceQuery.addEventListener("change", onReduceChange);
+    const autoButton = root.querySelector("button[data-scene-auto]");
+    if (autoButton) autoButton.setAttribute("aria-pressed", String(autoFlow));
+
+    resize();
+    setTime(timeKey, true);
+    syncRunning();
+
+    return {
+      destroy() {
+        destroyed = true;
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        root.removeEventListener("click", onControls);
+        canvas.removeEventListener("click", onClick);
+        root.removeEventListener("pointermove", onMove);
+        root.removeEventListener("pointerleave", onLeave);
+        document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("resize", onWindowResize);
+        if (resizeObserver) resizeObserver.disconnect();
+        if (intersection) intersection.disconnect();
+        if (reduceQuery && reduceQuery.removeEventListener) reduceQuery.removeEventListener("change", onReduceChange);
+        starCanvas = null;
+        geo = null;
+      },
+    };
+  }
+
   function renderHome() {
     setVisible("home");
     els.routeLabel.textContent = "relumeow.top";
     els.pageTitle.textContent = "Project spaces";
     const projectTone = (item) => item.slug.includes("challenge") ? "agent" : "mesh";
     const shortcuts = Array.isArray(site.links) ? site.links.filter((item) => item && item.route) : [];
-    const intakeItems = [
-      ["new", "新建项目", "初始化项目空间"],
-      ["import", "导入项目", "接入仓库文档源"],
-      ["access", "权限管理", "维护访问策略"],
-      ["overview", "全局概览", "检查发布状态"],
+    // 首页分三块：项目文档 / 小玩意工具 / 课程文档。分组元数据来自 projects.yaml 的 site.groups，
+    // 每条 shortcuts 用 group 字段归类；项目列表默认归到 docs。
+    const groups = Array.isArray(site.groups) && site.groups.length ? site.groups : [
+      { key: "docs", title: "项目文档" },
+      { key: "tools", title: "小玩意工具" },
+      { key: "course", title: "课程文档" },
     ];
+    const itemsByGroup = {
+      docs: projects,
+      tools: shortcuts.filter((item) => (item.group || "tools") === "tools"),
+      course: shortcuts.filter((item) => item.group === "course"),
+    };
+    const toolCount = itemsByGroup.tools.length;
+    const courseCount = itemsByGroup.course.length;
+
+    const renderToolCard = (item) => `
+      <a class="home-tool" href="${escapeHtml(item.route)}">
+        <span class="home-tool-mark">${escapeHtml(item.mark || "→")}</span>
+        <strong class="home-tool-title">${escapeHtml(item.label || item.route)}</strong>
+        ${item.detail ? `<em class="home-tool-detail">${escapeHtml(item.detail)}</em>` : ""}
+        <span class="home-tool-go">打开<span aria-hidden="true"> →</span></span>
+      </a>`;
+
+    const renderGroup = (group, index) => {
+      const items = itemsByGroup[group.key] || [];
+      if (!items.length) return "";
+      const head = `
+        <div class="home-group-head">
+          <span class="home-group-index">${String(index + 1).padStart(2, "0")}</span>
+          <h2>${escapeHtml(group.title)}</h2>
+          <span class="home-group-count">${items.length}</span>
+          ${group.detail ? `<p>${escapeHtml(group.detail)}</p>` : ""}
+        </div>`;
+      const body = group.key === "docs"
+        ? `<section class="home-project-list" aria-label="${escapeHtml(group.title)}">
+            ${items.map((item) => `
+              <article class="home-project home-project--${projectTone(item)}">
+                <span class="project-mark large">${escapeHtml(item.mark || item.title.slice(0, 2))}</span>
+                <div class="home-project-copy">
+                  <div class="home-project-titleline">
+                    <h3>${escapeHtml(item.title)}</h3>
+                    ${item.subtitle ? `<span class="home-project-sub">${escapeHtml(item.subtitle)}</span>` : ""}
+                  </div>
+                  <p>${escapeHtml(item.description || "")}</p>
+                </div>
+                <span class="home-project-status">${item.access && item.access.mode === "passcode" ? "需口令" : "公开"}</span>
+                <a class="open-button" href="${escapeHtml(item.route)}">进入<span class="open-button-arrow" aria-hidden="true">→</span></a>
+              </article>
+            `).join("")}
+          </section>`
+        : `<div class="home-tool-grid${items.length === 1 ? " home-tool-grid--single" : ""}">
+            ${items.map(renderToolCard).join("")}
+          </div>`;
+      return `<section class="home-group home-group--${escapeHtml(group.key)}">${head}${body}</section>`;
+    };
+
+    destroyHomeScene();
+    const timeButtons = HOME_TIMES.map((key) => `<button type="button" data-time="${key}" aria-pressed="false">${HOME_TIME_LABELS[key]}</button>`).join("");
     els.homeView.innerHTML = `
-      <section class="home-command">
-        <div class="home-line-art" aria-hidden="true">
-          <svg viewBox="0 0 420 160">
-            <path d="M22 118 H398" />
-            <path d="M84 118 V68 H132 V118" />
-            <path d="M154 118 V48 H186 V118" />
-            <path d="M210 118 V32 H340 V118" />
-            <path d="M244 62 H314 M244 82 H294 M244 102 H326" />
-            <path d="M72 118 C92 86 112 86 132 118" />
-            <path d="M306 118 L344 76 L382 118 M344 76 V42" />
-            <circle cx="344" cy="42" r="8" />
-            <circle cx="306" cy="118" r="6" />
-            <circle cx="382" cy="118" r="6" />
-          </svg>
-        </div>
-        <div class="home-summary">
-          <h2>relumeow.top</h2>
-          <div class="home-status-line">
-            <span>${projects.length} 个项目</span>
-            <span>统一文档聚合</span>
-            <span>权限受保护</span>
+      <section class="home-scene" aria-label="旅途纪行 · 首页场景">
+        <canvas class="home-scene-canvas" role="img" aria-label="异世界风景：远山、古城遗迹、风车小镇、森林与草坡，一位没有面孔的斗篷旅人站在路上"></canvas>
+        <div class="home-scene-scrim" aria-hidden="true"></div>
+        <div class="home-scene-top">
+          <span class="home-scene-chip">Travelogue · 旅途纪行</span>
+          <div class="home-scene-times" role="group" aria-label="切换时间">
+            ${timeButtons}
+            <button type="button" data-scene-auto aria-pressed="true" title="让时间自己流动">流转</button>
           </div>
-          <p>项目知识留在各自仓库，relumeow.top 负责入口、权限、主题和发布。</p>
         </div>
+        <div class="home-scene-copy">
+          <p class="home-scene-kicker">relumeow.top · 稀疏视角 · Gaussian Splatting · 动态重建</p>
+          <h2>从零散的光里，<br />把世界重新拼回来。</h2>
+          <div class="home-status-line">
+            <span>${projects.length} 个项目文档</span>
+            <span>${toolCount} 个小工具</span>
+            <span>${courseCount} 份课程资料</span>
+          </div>
+          <div class="home-scene-actions">
+            <a class="home-scene-cta" href="/island/">登岛 <span aria-hidden="true">→</span> <small>Aletheia Isle · 旅途之岛</small></a>
+            <button type="button" class="home-scene-ghost" data-scene-library>进入图书馆 <span aria-hidden="true">↓</span></button>
+          </div>
+        </div>
+        <p class="home-scene-hint">点太阳 / 月亮换时间 · 点森林惊起飞鸟 · 点别处点亮魔法阵</p>
       </section>
-      <section class="home-project-list" aria-label="项目入口">
-        ${projects.map((item) => `
-          <article class="home-project home-project--${projectTone(item)}">
-            <span class="project-mark large">${escapeHtml(item.mark || item.title.slice(0, 2))}</span>
-            <div class="home-project-copy">
-              <div class="home-project-titleline">
-                <h3>${escapeHtml(item.title)}</h3>
-                ${item.subtitle ? `<span class="home-project-sub">${escapeHtml(item.subtitle)}</span>` : ""}
-              </div>
-              <p>${escapeHtml(item.description || "")}</p>
-            </div>
-            <span class="home-project-status">${item.access?.mode === "passcode" ? "需口令" : "公开"}</span>
-            <a class="open-button" href="${escapeHtml(item.route)}">进入<span class="open-button-arrow" aria-hidden="true">→</span></a>
-          </article>
-        `).join("")}
-      </section>
-      ${shortcuts.length ? `
-        <section class="home-shortcuts" aria-label="快捷入口">
-          ${shortcuts.map((item) => `
-            <a class="home-shortcut" href="${escapeHtml(item.route)}">
-              <span class="home-shortcut-mark">${escapeHtml(item.mark || "→")}</span>
-              <span class="home-shortcut-copy">
-                <strong>${escapeHtml(item.label || item.route)}</strong>
-                ${item.detail ? `<em>${escapeHtml(item.detail)}</em>` : ""}
-              </span>
-              <span class="home-project-status">${escapeHtml(item.tag || "文档站")}</span>
-              <span class="open-button">进入<span class="open-button-arrow" aria-hidden="true">→</span></span>
-            </a>
-          `).join("")}
-        </section>
-      ` : ""}
-      <section class="intake-strip" aria-label="项目入库">
-        ${intakeItems.map(([kind, title, detail]) => `
-          <button class="intake-item intake-item--${kind}" type="button">
-            <span class="intake-icon" aria-hidden="true"></span>
-            <span>
-              <strong>${escapeHtml(title)}</strong>
-              <em>${escapeHtml(detail)}</em>
-            </span>
-          </button>
-        `).join("")}
-      </section>
+      <div id="homeLibrary" class="home-library">
+        ${groups.map(renderGroup).join("")}
+      </div>
     `;
+    const sceneRoot = els.homeView.querySelector(".home-scene");
+    if (sceneRoot) {
+      homeScene = createHomeScene(sceneRoot);
+      sceneRoot.querySelector("[data-scene-library]")?.addEventListener("click", () => {
+        const library = $("homeLibrary");
+        if (library) library.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
     renderAccount();
   }
 
