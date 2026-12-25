@@ -1,5 +1,5 @@
 /* Aletheia Isle · 旅途之岛
- * 俯视小岛探索：收集光（splat），重建五座圣所。纯 Canvas 2D，无外部依赖。
+ * 俯视小岛探索：收集微光，点亮五座圣所。纯 Canvas 2D，无外部依赖。
  * 结构：常量 → 确定性世界生成（纯函数，可在 node 下测试）→ 渲染 → 输入 → 挑战 → 存档。
  */
 (function () {
@@ -10,7 +10,7 @@
   const MH = 90;
   const SEED = 20251224;
   const SAVE_KEY = "aletheia-isle-v1";
-  const SPLAT_COUNT = 72;
+  const LIGHT_COUNT = 72;
   const PEAK_H = 0.93;
 
   const T = { DEEP: 0, SHALLOW: 1, SAND: 2, GRASS: 3, FOREST: 4, ROCK: 5, SNOW: 6, PEAK: 7, RUIN: 8, WALL: 9 };
@@ -20,40 +20,41 @@
 
   const SHRINES = [
     {
-      code: "I", name: "协同之环", biome: "草原", keys: "多视角 · 彼此校准", kind: "静态", cost: 5, color: "#9fd4ff",
-      lore: "只有寥寥几个视角时，单一模型看到的总是残缺的。让几个模型各自看一部分、再彼此校准，轮廓才会闭合。",
-      task: "三枚视环彼此牵连：转动一枚，会带动下一枚。把三道光标都转到正上方。",
+      code: "I", name: "晨风之环", biome: "草原", keys: "风起的地方", kind: "白昼", cost: 5, color: "#9fd4ff",
+      lore: "草原上的风从不说明它要去哪里。等三枚星环一起转起来，风才会停下来听你说话。",
+      task: "三枚星环彼此牵连：转动一枚，会带动下一枚。把三道星光都转到正上方。",
     },
     {
-      code: "II", name: "纹理之林", biome: "森林", keys: "纹理 · 深度梯度", kind: "静态", cost: 8, color: "#a8f0b0",
-      lore: "高斯不该平均地撒。纹理浓的地方、深度陡变的地方，才值得多放几颗。",
-      task: "每格标着纹理强度 T 与深度梯度 ∇。只在 T × ∇ ≥ 4 的格子里「致密化」。",
+      code: "II", name: "回声之林", biome: "森林", keys: "叶隙里的回声", kind: "白昼", cost: 8, color: "#a8f0b0",
+      lore: "林子把每一步都还给你。回声最密的地方，要轻一点、慢一点走。",
+      task: "每格写着两枚数字：风的密度 T 与回声的深浅 ∇。只在 T × ∇ ≥ 4 的格子里点亮。",
     },
     {
-      code: "III", name: "潮汐钟楼", biome: "海岸", keys: "稀疏帧 · 运动连续", kind: "动态", cost: 10, color: "#ffd08a",
-      lore: "动态场景只给了稀疏的几帧。看不见的那些时刻，要靠运动的连续性去补。",
-      task: "光点只在稀疏帧里闪现。读出它的节奏，在它经过金色区间时按下（空格 / 点击）。命中 3 次。",
+      code: "III", name: "潮汐钟楼", biome: "海岸", keys: "潮水的节拍", kind: "星夜", cost: 10, color: "#ffd08a",
+      lore: "钟楼早就停了，可潮水还记得它的节拍，每一圈都准。",
+      task: "光点只在钟声响起的那一瞬闪现。读出它的节奏，在它掠过金色刻度时按下（空格 / 点击）。命中 3 次。",
     },
     {
-      code: "IV", name: "残响遗迹", biome: "废墟", keys: "渐进 · 子像素", kind: "动态", cost: 12, color: "#f5a3c7",
-      lore: "单目、低分辨率、还在动。那就一层一层地补残差，在子像素的缝隙里找对齐。",
-      task: "左边是低分辨率的观测。三个候选里只有一个下采样后与它完全一致——选出它。三轮，分辨率逐级升高。",
+      code: "IV", name: "碎月遗迹", biome: "废墟", keys: "碎月与回声", kind: "星夜", cost: 12, color: "#f5a3c7",
+      lore: "碎月落在旧石板上，每一块都映出一小片天。把碎片拼回去，月亮就回来了。",
+      task: "左边是一张模糊的月影。三张清晰的图里，只有一张缩小之后与它完全一样——选出它。三轮，一轮比一轮清楚。",
     },
     {
-      code: "V", name: "雪顶星台", biome: "雪原", keys: "参考引导 · 多视图", kind: "静态", cost: 14, color: "#c9b8ff",
-      lore: "多视图都又少又糊。借一张清晰的参考去增强特征，模糊的视图才认得出彼此。",
-      task: "把每一张模糊的低分辨率视图，配对到它对应的清晰参考。",
+      code: "V", name: "雪顶星台", biome: "雪原", keys: "山巅的星图", kind: "星夜", cost: 14, color: "#c9b8ff",
+      lore: "山巅的风把星图吹散了。模糊的那几张，要找回属于自己的夜空。",
+      task: "把每一张模糊的星图，配到它对应的清晰星图。",
     },
   ];
 
   const STONES = [
-    "这座岛只剩下零散的光点。走过的地方，才会慢慢被看见。",
-    "只有几张照片，也能拼出一座城——前提是你知道该相信哪一张。",
-    "纹理浓的地方要多放几颗高斯；边缘陡的地方，也是。",
-    "会动的东西最难记住。相邻两帧之间，运动应当是连续的。",
-    "画面很糊的时候，就一点点补上残差，别急着一步到位。",
+    "这座岛只剩下零星的微光。走过的地方，才会慢慢被看见。",
+    "眼睛会骗人，雾也会。可走过的每一步，都算数。",
+    "风吹过的地方会留下痕迹，林子会记得每一个路过的人。",
+    "会动的东西最难记住。可潮水每一次来，都是同一个节拍。",
+    "看不清的时候，就坐一会儿，等雾自己散开。",
     "从山顶往下看，每一束光都在回应另一束光。",
   ];
+
 
   // ---------------------------------------------------------------
   // 确定性随机 + 值噪声
@@ -134,7 +135,7 @@
     };
     const moistAt = (x, y) => fbm2(x * 0.07, y * 0.07, 3) + (0.5 - x / MW) * 0.32 + 0.02;
 
-    // 高度网格：每格 4 个采样（4px 一格）
+    // 高度网格：每格 4 个取样（4px 一格）
     const GS = 4;
     const GW = MW * GS + 1;
     const GH = MH * GS + 1;
@@ -271,18 +272,18 @@
     const taken = (x, y, list, dist) => list.some((p) => Math.hypot(p.x - x, p.y - y) < dist);
     const reachable = [];
     for (let i = 0; i < MW * MH; i += 1) if (reach[i]) reachable.push(i);
-    const splats = [];
+    const lights = [];
     let minD = 5.2;
     let guard = 0;
-    while (splats.length < SPLAT_COUNT && guard < 40000) {
+    while (lights.length < LIGHT_COUNT && guard < 40000) {
       guard += 1;
       if (guard % 6000 === 0) minD *= 0.85;
       const i = reachable[Math.floor(rnd() * reachable.length)];
       const x = i % MW;
       const y = (i / MW) | 0;
       if (Math.hypot(x - start.x, y - start.y) < 3) continue;
-      if (taken(x, y, splats, minD) || taken(x, y, shrineTiles, 2.5)) continue;
-      splats.push({ x, y, hue: Math.floor(rnd() * 3), rot: rnd() * Math.PI });
+      if (taken(x, y, lights, minD) || taken(x, y, shrineTiles, 2.5)) continue;
+      lights.push({ x, y, hue: Math.floor(rnd() * 3), rot: rnd() * Math.PI });
     }
     const stones = [];
     const stoneTargets = [[0.5, 0.86], [0.33, 0.66], [0.22, 0.36], [0.16, 0.78], [0.72, 0.4], [0.52, 0.26]];
@@ -294,7 +295,7 @@
         const x = i % MW;
         const y = (i / MW) | 0;
         const d = Math.hypot(x - MW * t[0], y - MH * t[1]);
-        if (d < bd && !taken(x, y, shrineTiles, 3) && !taken(x, y, splats, 1) && !taken(x, y, stones, 6)) { bd = d; res = { x, y }; }
+        if (d < bd && !taken(x, y, shrineTiles, 3) && !taken(x, y, lights, 1) && !taken(x, y, stones, 6)) { bd = d; res = { x, y }; }
       }
       if (res) stones.push({ x: res.x, y: res.y, text: STONES[k] });
     });
@@ -327,7 +328,7 @@
       return a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty;
     };
 
-    return { tiles, moist, hgrid, sgrid, sampleGrid, GW, GH, GS, sampleH, tileAt, walkableAt, start, reach, shrineTiles, splats, stones, ruin, mountain };
+    return { tiles, moist, hgrid, sgrid, sampleGrid, GW, GH, GS, sampleH, tileAt, walkableAt, start, reach, shrineTiles, lights, stones, ruin, mountain };
   }
 
   if (typeof document === "undefined") {
@@ -390,7 +391,7 @@
     y: (world.start.y + 0.5) * TS,
     light: 0,
     spent: 0,
-    collected: new Uint8Array(world.splats.length),
+    collected: new Uint8Array(world.lights.length),
     rebuilt: [false, false, false, false, false],
     explored: new Uint8Array(MW * MH),
     readStones: 0,
@@ -407,7 +408,7 @@
       if (Number.isFinite(raw.x) && Number.isFinite(raw.y) && world.walkableAt(raw.x, raw.y)) { state.x = raw.x; state.y = raw.y; }
       state.light = Math.max(0, raw.light | 0);
       state.spent = Math.max(0, raw.spent | 0);
-      state.collected = unpackBits(raw.c || "", world.splats.length);
+      state.collected = unpackBits(raw.c || "", world.lights.length);
       state.explored = unpackBits(raw.e || "", MW * MH);
       if (Array.isArray(raw.r)) state.rebuilt = SHRINES.map((_, i) => Boolean(raw.r[i]));
       state.readStones = raw.s | 0;
@@ -630,7 +631,7 @@
     mm.drawImage(mapCanvas, 0, 0, MW, MH);
   }
 
-  // 雾：深色 + 稀疏光点（像稀疏点云），走过的地方擦掉
+  // 雾：深色 + 零星微光，走过的地方擦掉
   function initFog() {
     fctx.globalCompositeOperation = "source-over";
     fctx.fillStyle = "#0a0c1e";
@@ -699,8 +700,8 @@
   // ---------------------------------------------------------------
   // 精灵（预渲染）
   // ---------------------------------------------------------------
-  const SPLAT_COLORS = [[255, 222, 150], [150, 220, 255], [255, 170, 210]];
-  const splatSprites = SPLAT_COLORS.map((c) => {
+  const LIGHT_COLORS = [[255, 222, 150], [150, 220, 255], [255, 170, 210]];
+  const lightSprites = LIGHT_COLORS.map((c) => {
     const s = document.createElement("canvas");
     s.width = 64;
     s.height = 64;
@@ -945,7 +946,7 @@
     const where = dist < 3 ? "就在附近" : `往${compassDir(dx, dy)}约 ${Math.round(dist)} 步`;
     ui.objective.textContent = need > 0
       ? `再收集 ${need} 束光，然后去${shrine.biome}的「${shrine.code} · ${shrine.name}」（${where}）`
-      : `光已足够。去${shrine.biome}重建「${shrine.code} · ${shrine.name}」（${where}）`;
+      : `光已足够。去${shrine.biome}点亮「${shrine.code} · ${shrine.name}」（${where}）`;
     ui.compass.style.opacity = dist < 3 ? "0.35" : "1";
     ui.compass.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
   }
@@ -998,7 +999,7 @@
     const shrine = SHRINES[i];
     const body = el("div", "shrine-card");
     const meta = el("dl", "shrine-meta");
-    [["关键词", shrine.keys], ["类型", shrine.kind], ["地貌", shrine.biome], ["需要", `${shrine.cost} 束光`]].forEach(([k, v]) => {
+    [["线索", shrine.keys], ["时辰", shrine.kind], ["地貌", shrine.biome], ["需要", `${shrine.cost} 束光`]].forEach(([k, v]) => {
       meta.appendChild(el("dt", "", k));
       meta.appendChild(el("dd", "", v));
     });
@@ -1006,13 +1007,13 @@
     body.appendChild(textBlock(shrine.lore));
     const kicker = `圣所 ${i + 1} / 5 · ${shrine.code}`;
     if (state.rebuilt[i]) {
-      body.appendChild(textBlock("这座圣所已经重建。柱石间的光很安静。", "modal-note is-good"));
+      body.appendChild(textBlock("这座圣所已经点亮。柱石间的光很安静。", "modal-note is-good"));
       openModal({ kicker, title: shrine.name, body, accent: shrine.color, actions: [{ label: "好", primary: true, onClick: closeModal }] });
       return;
     }
     const next = nextShrine();
     if (i !== next) {
-      body.appendChild(textBlock(`轮廓还太稀疏，看不清。先去重建「${SHRINES[next].code} · ${SHRINES[next].name}」。`, "modal-note"));
+      body.appendChild(textBlock(`天还太暗，看不清。先去点亮「${SHRINES[next].code} · ${SHRINES[next].name}」。`, "modal-note"));
       openModal({ kicker, title: `${shrine.name}（未解锁）`, body, accent: shrine.color, actions: [{ label: "记下了", primary: true, onClick: closeModal }] });
       return;
     }
@@ -1025,7 +1026,7 @@
     openModal({
       kicker, title: shrine.name, body, accent: shrine.color,
       actions: [
-        { label: `献上 ${shrine.cost} 束光，开始重建`, primary: true, onClick: () => startChallenge(i) },
+        { label: `献上 ${shrine.cost} 束光，把它点亮`, primary: true, onClick: () => startChallenge(i) },
         { label: "再等等", onClick: closeModal },
       ],
     });
@@ -1066,7 +1067,7 @@
 
   function openMenu() {
     const body = el("div");
-    body.appendChild(textBlock(`已重建 ${progress()} / 5 座圣所 · 收集光 ${state.collected.reduce((a, b) => a + b, 0)} / ${world.splats.length} · 游玩 ${Math.round(state.playTime / 60)} 分钟`));
+    body.appendChild(textBlock(`已点亮 ${progress()} / 5 座圣所 · 收集光 ${state.collected.reduce((a, b) => a + b, 0)} / ${world.lights.length} · 游玩 ${Math.round(state.playTime / 60)} 分钟`));
     body.appendChild(textBlock("进度自动保存在本机浏览器（localStorage）。", "modal-note"));
     openModal({
       kicker: "Aletheia Isle", title: "旅途手账", body,
@@ -1103,13 +1104,13 @@
     const cleanup = builders[i](host, status, finish);
     host.appendChild(status);
     openModal({
-      kicker: `重建中 · ${shrine.code}`, title: shrine.name, body: host, accent: shrine.color,
+      kicker: `点亮中 · ${shrine.code}`, title: shrine.name, body: host, accent: shrine.color,
       actions: [{ label: "暂时离开", onClick: closeModal }],
     });
     modalCleanup = cleanup || null;
   }
 
-  // 1) 协同之环：三枚牵连的视环
+  // 1) 晨风之环：三枚牵连的星环
   function challengeRings(host, status, finish) {
     const STEPS = 6;
     const rot = [0, 0, 0];
@@ -1118,7 +1119,7 @@
     const rnd = mulberry32(Date.now() & 0xffff);
     for (let n = 0; n < 4; n += 1) press(Math.floor(rnd() * 3));
     if (rot.every((r) => r === 0)) press(0);
-    host.appendChild(textBlock("转动一枚视环，会带动顺时针方向的下一枚。三个模型，要一起看向同一个方向。", "challenge-hint"));
+    host.appendChild(textBlock("转动一枚星环，会带动顺时针方向的下一枚。让三道星光一起指向正上方。", "challenge-hint"));
     const NS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(NS, "svg");
     svg.setAttribute("viewBox", "-110 -110 220 220");
@@ -1130,7 +1131,7 @@
       g.setAttribute("class", "ring");
       g.setAttribute("tabindex", "0");
       g.setAttribute("role", "button");
-      g.setAttribute("aria-label", `转动第 ${k + 1} 枚视环`);
+      g.setAttribute("aria-label", `转动第 ${k + 1} 枚星环`);
       const hit = document.createElementNS(NS, "circle");
       hit.setAttribute("r", String(r));
       hit.setAttribute("class", "ring-hit");
@@ -1185,7 +1186,7 @@
     return null;
   }
 
-  // 2) 纹理之林：纹理 × 深度梯度 致密化
+  // 2) 回声之林：风的密度 × 回声的深浅
   function challengeDensify(host, status, finish) {
     const N = 5;
     const rnd = mulberry32((Date.now() >> 3) & 0xffff);
@@ -1196,7 +1197,7 @@
       for (let i = 0; i < N * N; i += 1) cells.push({ t: Math.floor(rnd() * 4), g: Math.floor(rnd() * 4), on: false });
       targets = cells.filter((c) => c.t * c.g >= 4).length;
     } while (targets < 5 || targets > 9);
-    host.appendChild(textBlock("条纹越密 = 纹理越强（T）；边框越亮 = 深度梯度越陡（∇）。点选 T × ∇ ≥ 4 的格子，再按「致密化」。", "challenge-hint"));
+    host.appendChild(textBlock("条纹越密 = 风的密度 T；边框越亮 = 回声的深浅 ∇。点选 T × ∇ ≥ 4 的格子，再按「点亮」。", "challenge-hint"));
     const grid = el("div", "densify");
     const nodes = cells.map((c) => {
       const b = el("button", "cell");
@@ -1211,7 +1212,7 @@
       return b;
     });
     host.appendChild(grid);
-    const go = el("button", "btn btn--primary btn--inline", "致密化");
+    const go = el("button", "btn btn--primary btn--inline", "点亮");
     go.type = "button";
     let tries = 0;
     go.addEventListener("click", () => {
@@ -1226,7 +1227,7 @@
         if (!c.on && should) miss += 1;
       });
       if (!wrong && !miss) {
-        status.textContent = "高斯恰好落在了该落的地方。";
+        status.textContent = "光恰好落在了该落的地方。";
         grid.classList.add("is-solved");
         go.disabled = true;
         setTimeout(finish, 900);
@@ -1238,9 +1239,9 @@
     return null;
   }
 
-  // 3) 潮汐钟楼：稀疏帧节奏
+  // 3) 潮汐钟楼：钟声的节拍
   function challengeTiming(host, status, finish) {
-    host.appendChild(textBlock("光点沿轨道匀速运动，但只在稀疏帧里闪现。在它穿过金色区间时按空格或点击画面。", "challenge-hint"));
+    host.appendChild(textBlock("光点沿轨道匀速飞行，只在钟声响起的那一瞬闪现。在它掠过金色刻度时按空格或点击画面。", "challenge-hint"));
     const c = el("canvas", "timing");
     c.width = 260;
     c.height = 260;
@@ -1281,7 +1282,7 @@
       status.textContent = `命中 ${hits} / 3 · 失手 ${misses}${feedbackGood ? "" : "（稍等片刻再按）"}`;
       if (hits >= 3) {
         done = true;
-        status.textContent = "看不见的帧，被节奏补上了。";
+        status.textContent = "错过的节拍，被听见了。";
         setTimeout(finish, 900);
       }
     };
@@ -1294,7 +1295,7 @@
       last = now;
       if (!done) angle = (angle + speed * dt) % TAU;
       frameT += dt;
-      // 每 0.42s 一个稀疏帧，闪现 0.09s
+      // 每 0.42s 敲一下钟，闪光 0.09s
       if (frameT > 0.42) { frameT = 0; flash = 0.09; }
       flash = Math.max(0, flash - dt);
       feedback = Math.max(0, feedback - dt * 2);
@@ -1338,9 +1339,9 @@
     };
   }
 
-  // 4) 残响遗迹：渐进 + 子像素对齐
+  // 4) 碎月遗迹：逐层清晰的月影
   function challengeSubpixel(host, status, finish) {
-    host.appendChild(textBlock("每一轮：左边是低分辨率观测（2×2 平均）。哪个高分辨率候选下采样后与它一模一样？", "challenge-hint"));
+    host.appendChild(textBlock("每一轮：左边是一张模糊的月影。三张清晰的图里，只有一张缩小之后与它完全一样。", "challenge-hint"));
     const stage = el("div", "subpixel");
     host.appendChild(stage);
     const sizes = [8, 12, 16];
@@ -1400,7 +1401,7 @@
       obs.width = 120;
       obs.height = 120;
       paint(obs, down(truth, n), n / 2, true);
-      obsWrap.append(obs, el("figcaption", "", `观测 ${n / 2}×${n / 2}`));
+      obsWrap.append(obs, el("figcaption", "", `月影 ${n / 2}×${n / 2}`));
       stage.appendChild(obsWrap);
       const list = el("div", "sp-cands");
       const order = [0, 1, 2].sort(() => rnd() - 0.5);
@@ -1417,15 +1418,15 @@
             b.classList.add("is-right");
             round += 1;
             if (round >= sizes.length) {
-              status.textContent = "残差一层层补齐，画面清晰了。";
+              status.textContent = "月光一层层聚拢，画面清晰了。";
               setTimeout(finish, 900);
             } else {
-              status.textContent = `第 ${round} 轮对齐。分辨率提升到 ${sizes[round]}×${sizes[round]}…`;
+              status.textContent = `第 ${round} 轮。月影清晰到 ${sizes[round]}×${sizes[round]}…`;
               setTimeout(runRound, 650);
             }
           } else {
             b.classList.add("is-wrong");
-            status.textContent = "偏了半个像素——下采样后对不上。再看看。";
+            status.textContent = "偏了半格——缩小后对不上。再看看。";
           }
         });
         list.appendChild(b);
@@ -1437,9 +1438,9 @@
     return null;
   }
 
-  // 5) 雪顶星台：参考引导配对
+  // 5) 雪顶星台：星图配对
   function challengeReference(host, status, finish) {
-    host.appendChild(textBlock("先点左边一张模糊视图，再点右边它对应的清晰参考。", "challenge-hint"));
+    host.appendChild(textBlock("先点左边一张模糊的星图，再点右边与它对应的清晰星图。", "challenge-hint"));
     const N = 5;
     const n = 6;
     const rnd = mulberry32((Date.now() >> 7) & 0xffff);
@@ -1478,8 +1479,8 @@
     const wrap = el("div", "refmatch");
     const left = el("div", "ref-col");
     const right = el("div", "ref-col");
-    left.appendChild(el("p", "ref-head", "低分辨率视图"));
-    right.appendChild(el("p", "ref-head", "清晰参考"));
+    left.appendChild(el("p", "ref-head", "模糊的星图"));
+    right.appendChild(el("p", "ref-head", "清晰的星图"));
     let picked = null;
     let pairs = 0;
     let errors = 0;
@@ -1519,28 +1520,28 @@
           lowNodes[k].classList.add("is-done");
           pairs += 1;
           picked = null;
-          status.textContent = `已对齐 ${pairs} / ${glyphs.length}`;
+          status.textContent = `已配对 ${pairs} / ${glyphs.length}`;
           if (pairs === glyphs.length) {
-            status.textContent = "每一张模糊视图都找到了自己的参考。";
+            status.textContent = "每一张模糊的星图，都找回了自己的夜空。";
             setTimeout(finish, 900);
           }
         } else {
           errors += 1;
           b.classList.add("is-wrong");
           setTimeout(() => b.classList.remove("is-wrong"), 400);
-          status.textContent = `对不上（误配 ${errors} 次）。比一比每个 2×2 块的明暗。`;
+          status.textContent = `对不上（误配 ${errors} 次）。比一比每一小块的明暗。`;
         }
       });
       right.appendChild(b);
     });
     wrap.append(left, right);
     host.appendChild(wrap);
-    status.textContent = `已对齐 0 / ${glyphs.length}`;
+    status.textContent = `已配对 0 / ${glyphs.length}`;
     return null;
   }
 
   // ---------------------------------------------------------------
-  // 重建 & 结局
+  // 点亮 & 结局
   // ---------------------------------------------------------------
   let celebrate = 0;
   let celebrateIndex = -1;
@@ -1563,7 +1564,7 @@
       return;
     }
     const next = SHRINES[nextShrine()];
-    toast(`「${shrine.code} · ${shrine.name}」重建完成。`, "good");
+    toast(`「${shrine.code} · ${shrine.name}」亮起来了。`, "good");
     setTimeout(() => toast(`远处，${next.biome}方向亮起一道微光：${next.code}。`), 1200);
     updateHud();
     save();
@@ -1576,7 +1577,7 @@
     setTimeout(() => {
       const body = el("div", "ending");
       body.appendChild(textBlock("五座圣所的光彼此相连，雾从海岸一直退到山顶。"));
-      body.appendChild(textBlock("稀疏的光，也足以把一个世界重新拼回来。", "ending-line"));
+      body.appendChild(textBlock("你走过的路，都变成了光。", "ending-line"));
       const mins = Math.max(1, Math.round(state.playTime / 60));
       body.appendChild(textBlock(`用时约 ${mins} 分钟 · 收集光 ${state.collected.reduce((a, b) => a + b, 0)} 束 · 探索 ${ui.explore.textContent}`, "modal-note"));
       openModal({
@@ -1633,7 +1634,7 @@
     // 收集光
     const ptx = state.x / TS;
     const pty = state.y / TS;
-    world.splats.forEach((s, i) => {
+    world.lights.forEach((s, i) => {
       if (state.collected[i]) return;
       const dx = s.x + 0.5 - ptx;
       const dy = s.y + 0.5 - pty;
@@ -1644,7 +1645,7 @@
         burst((s.x + 0.5) * TS, (s.y + 0.5) * TS, 10, s.hue, 40);
         saveDirty = true;
         const next = nextShrine();
-        if (next >= 0 && state.light === SHRINES[next].cost) toast(`光够了。可以去重建 ${SHRINES[next].code} 了。`, "good");
+        if (next >= 0 && state.light === SHRINES[next].cost) toast(`光够了。可以去点亮 ${SHRINES[next].code} 了。`, "good");
       }
     });
     nearby = modalOpen ? null : findNearby();
@@ -1710,7 +1711,7 @@
       const read = state.readStones & (1 << i);
       ctx.strokeStyle = read ? "rgba(200,200,220,0.5)" : `rgba(255,226,160,${0.6 + Math.sin(clock * 3) * 0.3})`;
       ctx.lineWidth = 0.8;
-      // 碑面符文：一个小菱形 + 一点（像一颗 splat）
+      // 碑面符文：一个小菱形 + 一点星光
       ctx.beginPath(); ctx.moveTo(p.x, p.y - 5); ctx.lineTo(p.x + 2.2, p.y - 2); ctx.lineTo(p.x, p.y + 1); ctx.lineTo(p.x - 2.2, p.y - 2); ctx.closePath(); ctx.stroke();
       ctx.fillStyle = ctx.strokeStyle;
       ctx.fillRect(p.x - 0.5, p.y - 2.5, 1, 1);
@@ -1723,9 +1724,9 @@
       drawShrine(p.x, p.y, i, state.rebuilt[i], i === next);
     });
 
-    // 光点（各向异性高斯椭圆）
+    // 光点（柔和的椭圆光斑）
     ctx.globalCompositeOperation = "lighter";
-    world.splats.forEach((s, i) => {
+    world.lights.forEach((s, i) => {
       if (state.collected[i]) return;
       const x = (s.x + 0.5) * TS;
       const y = (s.y + 0.5) * TS + Math.sin(clock * 2 + i) * 1.5;
@@ -1735,7 +1736,7 @@
       ctx.rotate(s.rot + clock * 0.3);
       ctx.scale(1, 0.55);
       ctx.globalAlpha = 0.75 + Math.sin(clock * 3 + i) * 0.25;
-      ctx.drawImage(splatSprites[s.hue], -11, -11, 22, 22);
+      ctx.drawImage(lightSprites[s.hue], -11, -11, 22, 22);
       ctx.restore();
     });
     ctx.globalAlpha = 1;
@@ -1748,12 +1749,12 @@
     sparks.forEach((s) => {
       if (s.life <= 0) return;
       ctx.globalAlpha = Math.min(1, s.life);
-      ctx.drawImage(splatSprites[s.c], s.x - 4, s.y - 4, 8, 8);
+      ctx.drawImage(lightSprites[s.c], s.x - 4, s.y - 4, 8, 8);
     });
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
 
-    // 未重建 = 昏暗；每重建一座更亮一些；玩家提着一盏灯
+    // 未点亮 = 昏暗；每点亮一座更亮一些；玩家提着一盏灯
     const dark = (0.5 - progress() * 0.085) * (1 - ending);
     if (dark > 0.01) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1768,7 +1769,7 @@
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.setTransform(S, 0, 0, S, -camX * S, -camY * S);
     }
-    // 重建后的圣所光柱、玩家灯光
+    // 点亮后的圣所光柱、玩家灯光
     ctx.globalCompositeOperation = "lighter";
     shrinePos.forEach((p, i) => {
       if (!state.rebuilt[i] || !inView(p.x, p.y - 120, 160)) return;
@@ -1857,7 +1858,7 @@
       ctx.fillStyle = "rgba(255,255,255,0.7)";
       ctx.beginPath(); ctx.moveTo(x, y - 22 + bob); ctx.lineTo(x + 1.5, y - 15 + bob); ctx.lineTo(x - 1.5, y - 15 + bob); ctx.closePath(); ctx.fill();
     } else {
-      // 稀疏点云形态的残骸
+      // 未点亮时只剩淡淡的轮廓
       const rnd = mulberry32(SEED + i * 13);
       ctx.fillStyle = isNext ? shrine.color : "rgba(220,220,240,0.55)";
       for (let k = 0; k < 34; k += 1) {
@@ -1995,8 +1996,8 @@
     state.intro = true;
     saveDirty = true;
     const body = el("div");
-    body.appendChild(textBlock("你醒在一片沙滩上。整座岛只剩零散的光点，像一团还没拼好的点云。"));
-    body.appendChild(textBlock("收集散落的光，带去五座圣所，把它们一座一座重建起来。走过的地方，雾才会散。"));
+    body.appendChild(textBlock("你醒在一片沙滩上。整座岛只剩下零星的微光，像一场还没做完的梦。"));
+    body.appendChild(textBlock("收集散落的微光，带去五座圣所，把它们一座一座重新点亮。走过的地方，雾才会散。"));
     body.appendChild(textBlock("WASD / 方向键 移动 · E / 空格 调查 · M 放大地图 · 触屏：按住拖动即可行走", "modal-note"));
     openModal({ kicker: "Aletheia Isle · 序章", title: "旅途之岛", body, actions: [{ label: "出发", primary: true, onClick: closeModal }] });
   }
