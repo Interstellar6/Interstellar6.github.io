@@ -20,27 +20,27 @@
 
   const SHRINES = [
     {
-      code: "MMGS", name: "协同之环", biome: "草原", keys: "多模型协同 · 稀疏视角", kind: "静态", cost: 5, color: "#9fd4ff",
+      code: "I", name: "协同之环", biome: "草原", keys: "多视角 · 彼此校准", kind: "静态", cost: 5, color: "#9fd4ff",
       lore: "只有寥寥几个视角时，单一模型看到的总是残缺的。让几个模型各自看一部分、再彼此校准，轮廓才会闭合。",
       task: "三枚视环彼此牵连：转动一枚，会带动下一枚。把三道光标都转到正上方。",
     },
     {
-      code: "TA-GS", name: "纹理之林", biome: "森林", keys: "纹理强度 × 深度梯度", kind: "静态", cost: 8, color: "#a8f0b0",
+      code: "II", name: "纹理之林", biome: "森林", keys: "纹理 · 深度梯度", kind: "静态", cost: 8, color: "#a8f0b0",
       lore: "高斯不该平均地撒。纹理浓的地方、深度陡变的地方，才值得多放几颗。",
       task: "每格标着纹理强度 T 与深度梯度 ∇。只在 T × ∇ ≥ 4 的格子里「致密化」。",
     },
     {
-      code: "Sparse4DGS", name: "潮汐钟楼", biome: "海岸", keys: "TADR + TACO · 稀疏帧", kind: "动态", cost: 10, color: "#ffd08a",
+      code: "III", name: "潮汐钟楼", biome: "海岸", keys: "稀疏帧 · 运动连续", kind: "动态", cost: 10, color: "#ffd08a",
       lore: "动态场景只给了稀疏的几帧。看不见的那些时刻，要靠运动的连续性去补。",
       task: "光点只在稀疏帧里闪现。读出它的节奏，在它经过金色区间时按下（空格 / 点击）。命中 3 次。",
     },
     {
-      code: "SR4D", name: "残响遗迹", biome: "废墟", keys: "渐进残差 + 子像素", kind: "动态 · 低分辨率单目", cost: 12, color: "#f5a3c7",
+      code: "IV", name: "残响遗迹", biome: "废墟", keys: "渐进 · 子像素", kind: "动态", cost: 12, color: "#f5a3c7",
       lore: "单目、低分辨率、还在动。那就一层一层地补残差，在子像素的缝隙里找对齐。",
       task: "左边是低分辨率的观测。三个候选里只有一个下采样后与它完全一致——选出它。三轮，分辨率逐级升高。",
     },
     {
-      code: "SRSplat", name: "雪顶星台", biome: "雪原", keys: "RGFE + TADC · 稀疏低分辨率多视图", kind: "静态", cost: 14, color: "#c9b8ff",
+      code: "V", name: "雪顶星台", biome: "雪原", keys: "参考引导 · 多视图", kind: "静态", cost: 14, color: "#c9b8ff",
       lore: "多视图都又少又糊。借一张清晰的参考去增强特征，模糊的视图才认得出彼此。",
       task: "把每一张模糊的低分辨率视图，配对到它对应的清晰参考。",
     },
@@ -1109,7 +1109,7 @@
     modalCleanup = cleanup || null;
   }
 
-  // 1) MMGS：三枚牵连的视环
+  // 1) 协同之环：三枚牵连的视环
   function challengeRings(host, status, finish) {
     const STEPS = 6;
     const rot = [0, 0, 0];
@@ -1185,7 +1185,7 @@
     return null;
   }
 
-  // 2) TA-GS：纹理 × 深度梯度 致密化
+  // 2) 纹理之林：纹理 × 深度梯度 致密化
   function challengeDensify(host, status, finish) {
     const N = 5;
     const rnd = mulberry32((Date.now() >> 3) & 0xffff);
@@ -1238,7 +1238,7 @@
     return null;
   }
 
-  // 3) Sparse4DGS：稀疏帧节奏
+  // 3) 潮汐钟楼：稀疏帧节奏
   function challengeTiming(host, status, finish) {
     host.appendChild(textBlock("光点沿轨道匀速运动，但只在稀疏帧里闪现。在它穿过金色区间时按空格或点击画面。", "challenge-hint"));
     const c = el("canvas", "timing");
@@ -1338,7 +1338,7 @@
     };
   }
 
-  // 4) SR4D：渐进 + 子像素对齐
+  // 4) 残响遗迹：渐进 + 子像素对齐
   function challengeSubpixel(host, status, finish) {
     host.appendChild(textBlock("每一轮：左边是低分辨率观测（2×2 平均）。哪个高分辨率候选下采样后与它一模一样？", "challenge-hint"));
     const stage = el("div", "subpixel");
@@ -1437,7 +1437,7 @@
     return null;
   }
 
-  // 5) SRSplat：参考引导配对
+  // 5) 雪顶星台：参考引导配对
   function challengeReference(host, status, finish) {
     host.appendChild(textBlock("先点左边一张模糊视图，再点右边它对应的清晰参考。", "challenge-hint"));
     const N = 5;
